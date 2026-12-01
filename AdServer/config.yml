@@ -20,6 +20,9 @@ charset: "UTF-8"
 # content_type: application/json
 content_type: text/html
 
+# Respect Cloud Run forwarded scheme and host when constructing click-through URLs.
+behind_proxy: true
+
 # === Engines ===
 #
 # NOTE: All the engine configurations need to be under a single "engines:"
