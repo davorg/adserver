@@ -1,0 +1,17 @@
+**
+!cpanfile
+!AdServer/
+!AdServer/**
+**/.git
+**/.env
+**/.env.*
+**/logs
+**/log
+**/*.log
+**/local
+**/blib
+**/*.swp
+**/gha-creds-*.json
+**/MYMETA.*
+**/pm_to_blib
+**/Makefile
