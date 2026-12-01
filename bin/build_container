@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${PROJECT_ID:?PROJECT_ID is required}"
+REGION="${REGION:-europe-west1}"
+AR_REPO="${AR_REPO:-containers}"
+IMAGE_NAME="${IMAGE_NAME:-adserver}"
+
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+TAG="${TAG:-$(git -C "$repo_root" rev-parse HEAD)}"
+image_path="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/${IMAGE_NAME}"
+
+for command in perl gcloud docker; do
+    command -v "$command" >/dev/null 2>&1 || {
+        echo "Error: '$command' is required" >&2
+        exit 1
+    }
+done
+
+version="$(perl -MExtUtils::MakeMaker -e 'print MM->parse_version($ARGV[0])' \
+    "$repo_root/AdServer/lib/AdServer.pm")"
+if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    echo "Error: AdServer.pm must define a release version as MAJOR.MINOR.PATCH" >&2
+    exit 1
+fi
+tag="${version}-${TAG}"
+if [[ ! "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+    echo "Error: invalid Docker tag" >&2
+    exit 1
+fi
+image_tag="${image_path}:${tag}"
+
+# Images are private runtime assets and must be copied into the local checkout
+# before building. Do not inadvertently publish them in Git.
+images_dir="$repo_root/AdServer/public/images/client"
+if [[ ! -d "$images_dir" ]] || [[ -z "$(find "$images_dir" -type f -print -quit)" ]]; then
+    echo "Error: no client images in $images_dir; copy them from faith first" >&2
+    exit 1
+fi
+echo "Packaging $(find "$images_dir" -type f | wc -l) client image files."
+
+docker info >/dev/null
+gcloud artifacts repositories describe "$AR_REPO" \
+    --project "$PROJECT_ID" --location "$REGION" >/dev/null
+gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+docker build --pull --platform linux/amd64 \
+    --file "$repo_root/Dockerfile" --tag "$image_tag" \
+    --label "org.opencontainers.image.version=${version}" "$repo_root"
+docker push "$image_tag"
+
+digest="$(gcloud artifacts docker images describe "$image_tag" \
+    --project "$PROJECT_ID" --format='value(image_summary.digest)')"
+if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+    echo "Error: Artifact Registry did not return a valid image digest" >&2
+    exit 1
+fi
+
+image_ref="${image_path}@${digest}"
+printf '%s\n' "$image_ref" > "$repo_root/image_ref.txt"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+fi
+printf 'Built image: %s\n' "$image_ref"
