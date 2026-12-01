@@ -2,9 +2,15 @@ FROM perl:5.42
 
 WORKDIR /app
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libpq-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY cpanfile ./cpanfile
 COPY AdServer/cpanfile ./AdServer/cpanfile
-RUN cpanm --notest --mirror https://cpan.metacpan.org --mirror-only \
+RUN cpanm --notest --without-test \
+    --mirror https://cpan.metacpan.org --mirror-only \
     --with-configure --installdeps .
 
 COPY AdServer ./AdServer
