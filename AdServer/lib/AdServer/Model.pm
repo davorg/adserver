@@ -82,8 +82,8 @@ sub dashboard_stats {
   my $ads = $schema->storage->dbh->selectall_arrayref(q{
     SELECT ad.id, ad.name, client.name AS client_name,
            campaign.name AS campaign_name,
-           (COALESCE(ad.is_live, 0) = 1 AND COALESCE(campaign.is_live, 0) = 1
-             AND COALESCE(client.is_live, 0) = 1) AS serving,
+           CASE WHEN (COALESCE(ad.is_live, 0) = 1 AND COALESCE(campaign.is_live, 0) = 1
+             AND COALESCE(client.is_live, 0) = 1) THEN 1 ELSE 0 END AS serving,
            COALESCE(i.total, 0) AS impressions, COALESCE(c.total, 0) AS clicks
     FROM ad
     LEFT JOIN campaign ON campaign.id = ad.campaign_id
