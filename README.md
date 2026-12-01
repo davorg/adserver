@@ -22,6 +22,14 @@ functionality. While the application is pre-1.0, breaking changes also require a
 minor bump and an explicit changelog note; from 1.0 onward they require a major
 bump.
 
+## Deployment
+
+AdServer supports both MariaDB and PostgreSQL. MariaDB remains the default database driver; set `ADSERVER_DB_DRIVER=Pg` to use PostgreSQL.
+
+The application can be deployed to Google Cloud Run using the `bin/build_container` and `bin/deploy_container` scripts.
+
+See [DEPLOY.md](DEPLOY.md) for container builds, database migration, credentials and deployment instructions.
+
 ## Tests
 
 From the repository root, run:
@@ -30,11 +38,13 @@ From the repository root, run:
 prove -IAdServer/lib AdServer/t
 ```
 
-Install the application dependencies and the test dependencies in
-`AdServer/cpanfile`, plus MariaDB server tools (`mariadb-install-db` and `mariadbd`
-on `PATH`). Run as an ordinary user with permission to start a local process and
-bind a Unix socket. The current dependency manifests do not yet describe every
-application dependency; see [CODEBASE.md](CODEBASE.md).
+Install the application dependencies, including the optional `mysql` feature, from the repository root:
+
+```sh
+cpanm --with-feature=mysql --installdeps .
+```
+
+The tests also require MariaDB server tools (`mariadb-install-db` and `mariadbd` on `PATH`). Run as an ordinary user with permission to start a local process and bind a Unix socket.
 
 Database-backed tests automatically start a fresh MariaDB instance in a temporary
 directory, with TCP networking disabled, and load `db/adserver.sql`. They ignore

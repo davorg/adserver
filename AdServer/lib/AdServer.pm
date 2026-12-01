@@ -6,7 +6,7 @@ use Sys::Hostname;
 
 use AdServer::Model;
 
-our $VERSION = '0.5.1';
+our $VERSION = '0.6.0';
 
 my $model = AdServer::Model->new;
 my $sch = $model->schema;
@@ -39,6 +39,8 @@ get '/' => sub {
     app  => 'AdServer',
     ver  => $VERSION,
     host => hostname,
+    (exists $ENV{K_SERVICE}  ? (service  => $ENV{K_SERVICE})  : ()),
+    (exists $ENV{K_REVISION} ? (revision => $ENV{K_REVISION}) : ()),
   });
 };
 

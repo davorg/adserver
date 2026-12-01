@@ -9,7 +9,7 @@ RUN apt-get update \
 
 COPY cpanfile ./cpanfile
 COPY AdServer/cpanfile ./AdServer/cpanfile
-RUN cpanm --notest --without-test \
+RUN cpanm --notest \
     --mirror https://cpan.metacpan.org --mirror-only \
     --with-configure --installdeps .
 

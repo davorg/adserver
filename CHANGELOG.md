@@ -5,6 +5,36 @@ Notable changes to AdServer are recorded here. Versions use Semantic Versioning
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-01
+
+### Added
+
+- PostgreSQL support alongside existing MariaDB support, selected using `ADSERVER_DB_DRIVER`.
+- PostgreSQL database schema and a migration utility that preserves record IDs, historical tracking data and impression attribution.
+- Docker container build and Google Cloud Run deployment scripts.
+- Google Secret Manager integration for database connection credentials.
+- Cloud Run service and revision identifiers in the root JSON endpoint.
+- Deployment documentation in `DEPLOY.md`.
+
+### Changed
+
+- Make dashboard queries compatible with both MariaDB and PostgreSQL.
+- Use relative click-through URLs to avoid mixed-content problems behind HTTPS proxies.
+- Expand the runtime dependency manifest and make MariaDB support an optional feature.
+- Use console logging when running on Cloud Run.
+- Bundle advert images into the deployment container.
+
+### Security
+
+- Verify PostgreSQL server certificates using the system's trusted certificate authorities.
+
+### Compatibility and deployment
+
+- Existing MariaDB installations remain supported without a database schema change.
+- PostgreSQL installations use `db/adserver.pg.sql`.
+- Existing MariaDB regression tests pass.
+- PostgreSQL migration and Cloud Run deployment verified through end-to-end testing.
+
 ## 0.5.1 — 2026-09-18
 
 ### Fixed
