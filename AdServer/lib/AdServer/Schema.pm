@@ -25,14 +25,28 @@ sub get_schema {
         join(', ', @errors), "\n";
   }
 
-  my $dsn = "dbi:mysql:host=$ENV{ADSERVER_DB_HOST};database=$ENV{ADSERVER_DB_NAME}";
+  my $driver = $ENV{ADSERVER_DB_DRIVER} // 'mysql';
+  die "Unsupported ADSERVER_DB_DRIVER: $driver\n"
+    unless $driver eq 'mysql' || $driver eq 'Pg';
+
+  my $dsn = "dbi:$driver:host=$ENV{ADSERVER_DB_HOST};database=$ENV{ADSERVER_DB_NAME}";
   if ($ENV{ADSERVER_DB_PORT}) {
     $dsn .= ";port=$ENV{ADSERVER_DB_PORT}";
   }
 
+  my $attrs = $driver eq 'Pg'
+    ? { quote_char => '"', on_connect_do => ["SET TIME ZONE 'UTC'"] }
+    : { mysql_enable_utf8 => 1, quote_char => '`' };
+
+  if ($driver eq 'Pg') {
+    my $sslmode = $ENV{PGSSLMODE} // 'verify-full';
+    die "Unsupported PGSSLMODE for AdServer\n"
+      unless $sslmode =~ /\A(?:require|verify-full|verify-ca)\z/;
+    $dsn .= ";sslmode=$sslmode";
+  }
+
   my $sch = __PACKAGE__->connect(
-    $dsn, $ENV{ADSERVER_DB_USER}, $ENV{ADSERVER_DB_PASS},
-    { mysql_enable_utf8 => 1, quote_char => '`' },
+    $dsn, $ENV{ADSERVER_DB_USER}, $ENV{ADSERVER_DB_PASS}, $attrs,
   );
 
   # For caching.
