@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${PROJECT_ID:?PROJECT_ID is required}"
+REGION="${REGION:-europe-west1}"
+AR_REPO="${AR_REPO:-containers}"
+IMAGE_NAME="${IMAGE_NAME:-adserver}"
+SERVICE_NAME="${SERVICE_NAME:-adserver}"
+RUNTIME_SERVICE_ACCOUNT="${RUNTIME_SERVICE_ACCOUNT:-adserver-run@${PROJECT_ID}.iam.gserviceaccount.com}"
+DB_PASSWORD_SECRET="${DB_PASSWORD_SECRET:-adserver-neon-password}"
+DB_PASSWORD_SECRET_VERSION="${DB_PASSWORD_SECRET_VERSION:-1}"
+DB_HOST_SECRET="${DB_HOST_SECRET:-adserver-neon-host}"
+DB_HOST_SECRET_VERSION="${DB_HOST_SECRET_VERSION:-1}"
+DB_USER_SECRET="${DB_USER_SECRET:-adserver-neon-user}"
+DB_USER_SECRET_VERSION="${DB_USER_SECRET_VERSION:-1}"
+DB_NAME="${DB_NAME:-neondb}"
+ALLOW_UNAUTH="${ALLOW_UNAUTH:-true}"
+WORKERS="${WORKERS:-2}"
+CONCURRENCY="${CONCURRENCY:-$WORKERS}"
+MEMORY="${MEMORY:-512Mi}"
+MIN_INSTANCES="${MIN_INSTANCES:-0}"
+MAX_INSTANCES="${MAX_INSTANCES:-3}"
+
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -z "${IMAGE_REF:-}" ]]; then
+    [[ -f "$repo_root/image_ref.txt" ]] || { echo "Error: set IMAGE_REF or run bin/build_container first" >&2; exit 1; }
+    IMAGE_REF="$(cat "$repo_root/image_ref.txt")"
+fi
+
+image_path="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/${IMAGE_NAME}"
+digest="${IMAGE_REF#"${image_path}@"}"
+if [[ "$IMAGE_REF" != "${image_path}@${digest}" || ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+    echo "Error: IMAGE_REF must be an immutable digest in $image_path" >&2
+    exit 1
+fi
+for version in "$DB_PASSWORD_SECRET_VERSION" "$DB_HOST_SECRET_VERSION" "$DB_USER_SECRET_VERSION"; do
+    [[ "$version" =~ ^[1-9][0-9]*$ ]] || { echo "Error: secret version must be numeric" >&2; exit 1; }
+done
+[[ "$WORKERS" =~ ^[1-9][0-9]*$ ]] || { echo "Error: WORKERS must be positive" >&2; exit 1; }
+[[ "$ALLOW_UNAUTH" == true || "$ALLOW_UNAUTH" == false ]] || { echo "Error: ALLOW_UNAUTH must be true or false" >&2; exit 1; }
+command -v gcloud >/dev/null 2>&1 || { echo "Error: gcloud is required" >&2; exit 1; }
+
+args=(
+    run deploy "$SERVICE_NAME"
+    --project "$PROJECT_ID" --region "$REGION" --platform managed --quiet
+    --image "$IMAGE_REF" --port 8080
+    --service-account "$RUNTIME_SERVICE_ACCOUNT"
+    --memory "$MEMORY" --cpu 1 --concurrency "$CONCURRENCY" --timeout 60
+    --min-instances "$MIN_INSTANCES" --max-instances "$MAX_INSTANCES"
+    --update-env-vars "DANCER_ENVIRONMENT=cloud_run,PLACK_ENV=production,WORKERS=${WORKERS},ADSERVER_DB_DRIVER=Pg,ADSERVER_DB_NAME=${DB_NAME},ADSERVER_DB_PORT=5432,PGSSLMODE=verify-full"
+    --update-secrets "ADSERVER_DB_HOST=${DB_HOST_SECRET}:${DB_HOST_SECRET_VERSION},ADSERVER_DB_USER=${DB_USER_SECRET}:${DB_USER_SECRET_VERSION},ADSERVER_DB_PASS=${DB_PASSWORD_SECRET}:${DB_PASSWORD_SECRET_VERSION}"
+)
+if [[ "$ALLOW_UNAUTH" == true ]]; then
+    args+=(--allow-unauthenticated)
+else
+    args+=(--no-allow-unauthenticated)
+fi
+
+gcloud "${args[@]}"
+service_url="$(gcloud run services describe "$SERVICE_NAME" \
+    --project "$PROJECT_ID" --region "$REGION" --format='value(status.url)')"
+if [[ "$service_url" != https://* ]]; then
+    echo "Error: Cloud Run did not return a service URL" >&2
+    exit 1
+fi
+printf '%s\n' "$service_url" > "$repo_root/service_url.txt"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf 'service_url=%s\n' "$service_url" >> "$GITHUB_OUTPUT"
+fi
+printf 'Deployed service: %s\n' "$service_url"
