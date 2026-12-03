@@ -1,18 +1,27 @@
 #!/bin/bash
 
 check_vars() {
-  # No need to check for ADSERVER_DB_PORT
-  declare -a vars=(ADSERVER_DB_HOST ADSERVER_DB_NAME ADSERVER_DB_USER ADSERVER_DB_PASS)
+  # No need to check for ADSERVER_DB_PORT or ADSERVER_DB_DRIVER
+  local -a vars=(
+    ADSERVER_DB_HOST
+    ADSERVER_DB_NAME
+    ADSERVER_DB_USER
+    ADSERVER_DB_PASS
+  )
+  local -a errors=()
+  local var_name
 
   for var_name in "${vars[@]}"
   do
-    if [ -z "$(eval "echo \$$var_name")" ]; then
-      errors+=($var_name)
+    if [[ -z "${!var_name}" ]]
+    then
+      errors+=("$var_name")
     fi
   done
 
-  if [ ${#errors[@]} -ne 0 ]; then
-      echo "Missing environment variable(s): ${errors[*]}"
-      exit 1
+  if (( ${#errors[@]} ))
+  then
+    echo "Missing environment variable(s): ${errors[*]}" >&2
+    exit 1
   fi
 }

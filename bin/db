@@ -6,9 +6,43 @@ dir=$(dirname "$0")
 
 check_vars
 
+case "${ADSERVER_DB_DRIVER:-mysql}" in
+  mysql)
+    export MYSQL_PWD="$ADSERVER_DB_PASS"
+
+    cmd=(mysql
+      -h "$ADSERVER_DB_HOST"
+      -P "${ADSERVER_DB_PORT:-3306}"
+      -u "$ADSERVER_DB_USER"
+      "$ADSERVER_DB_NAME"
+    )
+
+    if [ $# -gt 0 ]
+    then
+      cmd+=(-t)
+    fi
+    ;;
+
+  Pg)
+    export PGPASSWORD="$ADSERVER_DB_PASS"
+
+    cmd=(psql
+      -h "$ADSERVER_DB_HOST"
+      -p "${ADSERVER_DB_PORT:-5432}"
+      -U "$ADSERVER_DB_USER"
+      -d "$ADSERVER_DB_NAME"
+    )
+    ;;
+
+  *)
+    echo "Unsupported database driver: $ADSERVER_DB_DRIVER" >&2
+    exit 1
+    ;;
+esac
+
 if [ $# -eq 0 ]
 then
-  mysql -h"$ADSERVER_DB_HOST" -P"${ADSERVER_DB_PORT:-3306}" -u"$ADSERVER_DB_USER" -p"$ADSERVER_DB_PASS" "$ADSERVER_DB_NAME"
+  exec "${cmd[@]}"
 else
-  echo "$*" | mysql -t -h"$ADSERVER_DB_HOST" -P"${ADSERVER_DB_PORT:-3306}" -u"$ADSERVER_DB_USER" -p"$ADSERVER_DB_PASS" "$ADSERVER_DB_NAME"
+  printf '%s\n' "$*" | "${cmd[@]}"
 fi
