@@ -5,10 +5,18 @@ Notable changes to AdServer are recorded here. Versions use Semantic Versioning
 
 ## Unreleased
 
+## 0.6.1 — 2026-12-10
+
 ### Fixed
 
 - Remove default advert margins, wrap long links and preserve image proportions
-  so responsive adverts fit narrow iframe embeds without unnecessary scrollbars.
+  to reduce horizontal overflow in narrow iframe embeds. Wrapped content can still
+  require vertical scrolling when the iframe has a fixed height.
+- Make `bin/db` use `psql` for PostgreSQL and retain the MySQL client for MySQL.
+- Use local variables and indirect expansion instead of `eval` when checking
+  database environment variables.
+
+No database migration or new runtime dependency is required.
 
 ## 0.6.0 — 2026-12-01
 
