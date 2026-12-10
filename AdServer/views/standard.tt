@@ -4,6 +4,8 @@
     <title><% ad.heading | html %></title>
     <style>
       body {
+        margin: 0;
+        overflow-wrap: anywhere;
         font-family: Arial, Helvetica, sans-serif;
       }
       h1 {
@@ -28,7 +30,8 @@
       }
       div.img img {
         max-width: 100%;
-        min-height: 100%;
+        height: auto;
+        display: block;
         border: 0;
       }
     </style>

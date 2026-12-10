@@ -5,6 +5,11 @@ Notable changes to AdServer are recorded here. Versions use Semantic Versioning
 
 ## Unreleased
 
+### Fixed
+
+- Remove default advert margins, wrap long links and preserve image proportions
+  so responsive adverts fit narrow iframe embeds without unnecessary scrollbars.
+
 ## 0.6.0 — 2026-12-01
 
 ### Added
