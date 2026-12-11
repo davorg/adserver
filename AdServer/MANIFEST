@@ -10,6 +10,7 @@ lib/AdServer.pm
 bin/app.psgi
 public/500.html
 public/404.html
+public/robots.txt
 public/dispatch.cgi
 public/dispatch.fcgi
 public/favicon.ico
@@ -21,6 +22,7 @@ t/003_click_links.t
 t/004_serving.t
 t/005_attribution_migration.t
 t/006_dashboard.t
+t/007_robots.t
 t/lib/TestDatabase.pm
 views/layouts/main.tt
 public/javascripts/jquery.js

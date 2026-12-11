@@ -5,6 +5,18 @@ Notable changes to AdServer are recorded here. Versions use Semantic Versioning
 
 ## Unreleased
 
+## 0.6.2 — 2026-12-11
+
+### Added
+
+- Serve `/robots.txt` as plain text, asking all compliant crawlers to avoid the
+  ad service. This reduces unwanted crawling without restricting normal browser
+  embeds. It is a crawler directive, not access control or a historical data fix.
+- Regression coverage through the deployed PSGI stack, including GET,
+  content type, static assets, and absence of tracking writes.
+
+No database migration or new runtime dependency is required.
+
 ## 0.6.1 — 2026-12-10
 
 ### Fixed

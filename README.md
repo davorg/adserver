@@ -141,3 +141,12 @@ JavaScript is required for the graph; the all-time summaries remain server-rende
 `/dashboard/graph` returns JSON containing daily counts, filter choices, and the
 selected range. The browser calculates the SVG coordinates and renders the graph
 and daily-values table. Failed requests display an error; stale requests are cancelled.
+
+## Crawler policy
+
+The ad service serves `/robots.txt` with `User-agent: *` and `Disallow: /`.
+Compliant crawlers should avoid ad-serving and click URLs; ordinary browser
+embeds remain available. This policy belongs on the ad service, not the publisher
+sites. It does not authenticate publishers or remove historical impressions.
+After deployment, compare daily crawler-labelled impressions over several days
+rather than expecting the existing totals to fall.

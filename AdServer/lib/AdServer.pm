@@ -6,7 +6,7 @@ use Sys::Hostname;
 
 use AdServer::Model;
 
-our $VERSION = '0.6.1';
+our $VERSION = '0.6.2';
 
 my $model = AdServer::Model->new;
 my $sch = $model->schema;
