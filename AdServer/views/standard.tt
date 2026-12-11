@@ -41,7 +41,7 @@
     <div class="text">
       <h1><% ad.heading | html %></h1>
       <p><% ad.body_text | html %></p>
-      <p><a target="_blank" href="<% click_url | html %>"><% ad.display_url | html %></a></p>
+      <p><a target="_blank" href="<% click_url | html %>"><% ad.effective_display_url | html %></a></p>
     </div>
   </body>
 </html>

@@ -19,6 +19,7 @@ CREATE TABLE ad (
     code varchar(255) NOT NULL,
     name varchar(255) NOT NULL,
     url varchar(2048) NOT NULL,
+    display_url varchar(255),
     image varchar(255),
     heading varchar(255) NOT NULL,
     body_text text NOT NULL,

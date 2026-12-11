@@ -1,0 +1,1 @@
+ALTER TABLE ad ADD COLUMN display_url VARCHAR(255) NULL;

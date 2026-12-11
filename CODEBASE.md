@@ -36,7 +36,7 @@ not runtime application configuration.
 | `/client/:client_code` | Selects a random live ad across the client's live campaigns. |
 | `/client/:client_code/campaign/:campaign_code` | Selects a random live ad in the specified live campaign. |
 | `/client/:client_code/campaign/:campaign_code/ad/:ad_code` | Serves a particular live ad under its live campaign and client. |
-| `/ad/:hash` | Finds a live ad, inserts a click, then redirects to its stored destination URL. |
+| `/ad/:hash` | Finds a live ad, inserts a click, then redirects to its destination with missing UTM tags filled in. |
 
 Missing clients, campaigns, ads, and empty eligible-ad sets return 404 errors.
 Selection materializes the eligible ads in Perl and uses `rand`; there are no
@@ -63,8 +63,9 @@ recorded referer, and stores `impression_id`. Without a token it uses the legacy
 referer and still redirect. It does not capture the click request's IP or user agent.
 Neither route populates the tables' `medium` column.
 
-`display_url` removes an initial HTTP/HTTPS scheme, a trailing fragment matching
-`#[-\w]+`, and a final slash. It changes the label only, not the redirect target.
+`effective_display_url` uses the optional `ad.display_url` label when nonblank.
+Otherwise it removes the destination's scheme, simple fragment, and trailing
+slash. Click redirects still use the stored destination.
 
 ## Database model
 

@@ -56,7 +56,7 @@ sub serve {
     my $row = $schema->resultset('Impression')->search({}, {order_by => {-desc => 'id'}})->first;
     ok(scalar(grep { $_->id == $row->ad_id } @eligible), 'Selected ad belongs to the eligible set');
     is($row->referer, $referer, 'Publisher referer recorded');
-    is($row->ip_addr, '192.0.2.10', 'Request IP recorded');
+    like($row->ip_addr, qr/\A192\.0\.2\.10 *\z/, 'Request IP recorded');
     is($row->user_agent, 'AdServer integration test', 'User agent recorded');
     ok($row->get_column('timestamp'), 'Database supplies impression timestamp');
     like($res->decoded_content, qr/\Q@{[$row->ad->heading]}\E/, 'Rendered heading matches recorded ad');
@@ -69,12 +69,15 @@ sub missing {
     is_deeply([count('Impression'), count('Click')], \@before, 'Rejected request records no events');
 }
 sub click {
-    my ($url, $expected_referer, $expected_impression) = @_;
+    my ($url, $expected_referer, $expected_impression, $expected_source) = @_;
+    $expected_source //= 'adserver';
     my $before = count('Click');
     my $impressions = count('Impression');
     my $res = $test->request(GET $url);
     is($res->code, 302, 'Click redirects');
-    is($res->header('Location'), $ad->url, 'Exact advertiser URL preserved');
+    is($res->header('Location'),
+        "https://advertiser.example/one?source=ad&utm_source=$expected_source&utm_medium=display&utm_campaign=client-campaign&utm_content=one#offer",
+        'Redirect preserves the destination and adds UTM tags before the fragment');
     is(count('Click'), $before + 1, 'Exactly one click recorded');
     is(count('Impression'), $impressions, 'Click does not record an impression');
     my $row = $schema->resultset('Click')->search({}, {order_by => {-desc => 'id'}})->first;
@@ -84,18 +87,36 @@ sub click {
     ok($row->get_column('timestamp'), 'Database supplies click timestamp');
 }
 
+subtest 'Optional display URL is just a label' => sub {
+    my $url = $ad->url;
+    like(serve($exact, $ad)->decoded_content,
+        qr{>advertiser\.example/one\?source=ad</a>}, 'Unset override uses the existing label');
+    $ad->update({display_url => 'books.example <catalogue>'});
+    like(serve($exact, $ad)->decoded_content,
+        qr{>books\.example &lt;catalogue&gt;</a>}, 'Custom label is displayed as plain text');
+    is($ad->url, $url, 'Setting the label leaves the stored destination intact');
+    click('/ad/' . $ad->hash, undef);
+    $ad->update({display_url => ''});
+    like(serve($exact, $ad)->decoded_content,
+        qr{>advertiser\.example/one\?source=ad</a>}, 'Blank override uses the existing label');
+    $ad->update({display_url => undef});
+};
+
 subtest 'Serving and following both rendered links' => sub {
     my $res = serve($exact, $ad);
     my @links = $res->decoded_content =~ /<a\b[^>]*\bhref="([^"]*)"/g;
     is(scalar @links, 2, 'Image and text each provide a click link');
     my $impression = $schema->resultset('Impression')->search({}, {order_by => {-desc => 'id'}})->first;
     like($impression->token, qr/\A[0-9a-f]{32}\z/, 'Impression has an opaque token');
-    click($_, $referer, $impression->id) for @links;
-    click($links[0] . '&referer=forged', $referer, $impression->id);
+    click($_, $referer, $impression->id, 'publisher.example') for @links;
+    click($links[0] . '&referer=https%3A%2F%2Fforged.example', $referer, $impression->id, 'publisher.example');
     my $legacy = URI->new('/ad/' . $ad->hash);
-    $legacy->query_form(referer => $referer);
-    click($legacy, $referer);
-    click('/ad/' . $ad->hash . '?impression=' . $_ . '&referer=forged', undef)
+    my $legacy_referer = 'https://WWW.Publisher.Example:8443/private?details=1';
+    $legacy->query_form(referer => $legacy_referer);
+    click($legacy, $legacy_referer, undef, 'publisher.example');
+    $legacy->query_form(referer => 'not a URL');
+    click($legacy, 'not a URL');
+    click('/ad/' . $ad->hash . '?impression=' . $_ . '&referer=https%3A%2F%2Fforged.example', undef)
         for '', 'invalid', ('0' x 32), ('A' x 32), ('a' x 33);
     my $foreign_impression = $foreign_ad->add_to_impressions({token => 'f' x 32, referer => 'Foreign'});
     click('/ad/' . $ad->hash . '?impression=' . $foreign_impression->token, undef);
@@ -103,6 +124,19 @@ subtest 'Serving and following both rendered links' => sub {
     my $latest = $schema->resultset('Impression')->search({}, {order_by => {-desc => 'id'}})->first;
     isnt($latest->token, $impression->token, 'Each serving gets a new token');
     click('/ad/' . $ad->hash, undef);
+};
+
+subtest 'Redirect preserves advertiser-supplied tracking values and query encoding' => sub {
+    $second->update({
+        code => 'two & more',
+        url => 'https://advertiser.example/two?item=a%20b&item=c&flag&utm_source=publisher&utm_medium=#offer',
+    });
+    my $res = $test->request(GET '/ad/' . $second->hash . '?utm_source=ignored');
+    is($res->code, 302, 'Ad with an existing query redirects');
+    is($res->header('Location'),
+        'https://advertiser.example/two?item=a%20b&item=c&flag&utm_source=publisher&utm_medium=&utm_campaign=client-campaign&utm_content=two+%26+more#offer',
+        'Existing parameters, including empty values, stay intact and new values are encoded');
+    $second->update({code => 'two'});
 };
 
 subtest 'Selection and live filtering' => sub {

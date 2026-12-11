@@ -21,7 +21,7 @@ my $dst = DBI->connect('dbi:Pg:', $ENV{PGUSER}, $ENV{PGPASSWORD},
 my @tables = (
     [qw(client id code name is_live)],
     [qw(campaign id code name client_id is_live)],
-    [qw(ad id code name url image heading body_text hash campaign_id is_live)],
+    [qw(ad id code name url image heading body_text hash campaign_id is_live display_url)],
     [qw(impression id ad_id referer timestamp medium ip_addr user_agent token)],
     [qw(click id ad_id referer timestamp medium impression_id)],
 );
@@ -42,6 +42,10 @@ my $ok = eval {
     $src->do("SET SESSION time_zone = '+00:00'");
     $src->do('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     $src->do('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+    my $source_has_display_url = $src->selectrow_array(q{
+        SELECT COUNT(*) FROM information_schema.columns
+        WHERE table_schema = DATABASE() AND table_name = 'ad' AND column_name = 'display_url'
+    });
     $dst->do("SET LOCAL TIME ZONE 'UTC'");
     $dst->do("SET LOCAL client_encoding TO 'UTF8'");
     $dst->do('LOCK TABLE client, campaign, ad, impression, click IN ACCESS EXCLUSIVE MODE');
@@ -53,7 +57,11 @@ my $ok = eval {
     for my $spec (@tables) {
         my ($table, @columns) = @$spec;
         my ($expected) = $src->selectrow_array("SELECT COUNT(*) FROM $table");
-        my $source_columns = join ', ', map { $src->quote_identifier($_) } @columns;
+        my $source_columns = join ', ', map {
+            $table eq 'ad' && $_ eq 'display_url' && !$source_has_display_url
+                ? 'NULL'
+                : $src->quote_identifier($_)
+        } @columns;
         my $target_columns = join ', ', map { $dst->quote_identifier($_) } @columns;
         my $sth = $src->prepare("SELECT $source_columns FROM $table", { mysql_use_result => 1 });
         $sth->execute;

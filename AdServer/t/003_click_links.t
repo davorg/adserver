@@ -27,7 +27,7 @@ for my $referer (
                 hash => 'abc123',
                 heading => 'Example',
                 body_text => 'Example body',
-                display_url => 'advertiser.example',
+                effective_display_url => 'advertiser.example',
                 image => $with_image ? 'example.png' : undef,
                 campaign => { client => { code => 'example' } },
             },
@@ -52,7 +52,7 @@ $tt->process('standard.tt', {
     ad => {
         hash => 'abc123', heading => '<script>alert("heading")</script>',
         body_text => '<b>Plain & simple</b>',
-        display_url => 'example.test/?a=1&b=<tag>',
+        effective_display_url => 'example.test/?a=1&b=<tag>',
         image => 'image.png" onerror="alert(1)',
         campaign => { client => { code => 'client" onclick="alert(1)' } },
     },

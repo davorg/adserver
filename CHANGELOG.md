@@ -5,6 +5,18 @@ Notable changes to AdServer are recorded here. Versions use Semantic Versioning
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-11
+
+### Added
+
+- Support an optional `ad.display_url` label. Ads with no label still display
+  the shortened destination. Apply database patch 6 before deploying.
+- Tag advertiser redirects with the referring hostname as `utm_source`, removing
+  a leading `www.` and falling back to `adserver` if the hostname is unavailable.
+  Set `utm_medium=display`,
+  `utm_campaign=<client-code>-<campaign-code>`, and `utm_content=<ad-code>`.
+  Preserve existing destination parameters, fragments, and UTM values.
+
 ## 0.6.2 — 2026-12-11
 
 ### Added

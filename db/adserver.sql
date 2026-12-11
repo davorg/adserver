@@ -26,6 +26,7 @@ CREATE TABLE ad (
     code VARCHAR(255) NOT NULL,
     name VARCHAR(255) NOT NULL,
     url VARCHAR(2048) NOT NULL,
+    display_url VARCHAR(255),
     image VARCHAR(255),
     heading VARCHAR(255) NOT NULL,
     body_text TEXT NOT NULL,

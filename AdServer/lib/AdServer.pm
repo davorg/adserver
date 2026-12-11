@@ -6,7 +6,7 @@ use Sys::Hostname;
 
 use AdServer::Model;
 
-our $VERSION = '0.6.2';
+our $VERSION = '0.7.0';
 
 my $model = AdServer::Model->new;
 my $sch = $model->schema;
@@ -130,13 +130,14 @@ get '/ad/:hash' => sub {
     $impression = $ad->impressions->find({ token => $token });
   }
 
+  my $click_referer = $impression ? $impression->referer
+                    : defined $token ? undef : $referer;
   $ad->add_to_clicks({
     impression_id => $impression ? $impression->id : undef,
-    referer => $impression ? $impression->referer
-             : defined $token ? undef : $referer,
+    referer => $click_referer,
   });
 
-  return redirect $ad->url;
+  return redirect $ad->redirect_url($click_referer);
 };
 
 true;

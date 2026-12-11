@@ -1,9 +1,8 @@
 schema_class AdServer::Schema
 
 <connect_info>
-  dsn	dbi:mysql:dbname=adserver;hostname=xxx.xxx.xxx.xxx
-  user	xxx
-  pass	xxx
+  dsn	dbi:Pg:dbname=adserver;host=/path/to/local/pg/socket;port=5432;sslmode=disable
+  user	your_local_pg_role
 </connect_info>
 
 <loader_options>

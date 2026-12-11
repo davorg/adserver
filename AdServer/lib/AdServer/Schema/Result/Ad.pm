@@ -41,7 +41,6 @@ __PACKAGE__->table("ad");
 =head2 id
 
   data_type: 'integer'
-  is_auto_increment: 1
   is_nullable: 0
 
 =head2 code
@@ -93,15 +92,21 @@ __PACKAGE__->table("ad");
 
 =head2 is_live
 
-  data_type: 'tinyint'
+  data_type: 'smallint'
   default_value: 1
   is_nullable: 1
+
+=head2 display_url
+
+  data_type: 'varchar'
+  is_nullable: 1
+  size: 255
 
 =cut
 
 __PACKAGE__->add_columns(
   "id",
-  { data_type => "integer", is_auto_increment => 1, is_nullable => 0 },
+  { data_type => "integer", is_nullable => 0 },
   "code",
   { data_type => "varchar", is_nullable => 0, size => 255 },
   "name",
@@ -119,7 +124,9 @@ __PACKAGE__->add_columns(
   "campaign_id",
   { data_type => "integer", is_foreign_key => 1, is_nullable => 1 },
   "is_live",
-  { data_type => "tinyint", default_value => 1, is_nullable => 1 },
+  { data_type => "smallint", default_value => 1, is_nullable => 1 },
+  "display_url",
+  { data_type => "varchar", is_nullable => 1, size => 255 },
 );
 
 =head1 PRIMARY KEY
@@ -136,7 +143,7 @@ __PACKAGE__->set_primary_key("id");
 
 =head1 UNIQUE CONSTRAINTS
 
-=head2 C<campaign_id>
+=head2 C<ad_campaign_id_code_key>
 
 =over 4
 
@@ -148,9 +155,9 @@ __PACKAGE__->set_primary_key("id");
 
 =cut
 
-__PACKAGE__->add_unique_constraint("campaign_id", ["campaign_id", "code"]);
+__PACKAGE__->add_unique_constraint("ad_campaign_id_code_key", ["campaign_id", "code"]);
 
-=head2 C<hash>
+=head2 C<ad_hash_key>
 
 =over 4
 
@@ -160,7 +167,7 @@ __PACKAGE__->add_unique_constraint("campaign_id", ["campaign_id", "code"]);
 
 =cut
 
-__PACKAGE__->add_unique_constraint("hash", ["hash"]);
+__PACKAGE__->add_unique_constraint("ad_hash_key", ["hash"]);
 
 =head1 RELATIONS
 
@@ -177,10 +184,10 @@ __PACKAGE__->belongs_to(
   "AdServer::Schema::Result::Campaign",
   { id => "campaign_id" },
   {
-    is_deferrable => 1,
+    is_deferrable => 0,
     join_type     => "LEFT",
-    on_delete     => "RESTRICT",
-    on_update     => "RESTRICT",
+    on_delete     => "NO ACTION",
+    on_update     => "NO ACTION",
   },
 );
 
@@ -215,13 +222,16 @@ __PACKAGE__->has_many(
 );
 
 
-# Created by DBIx::Class::Schema::Loader v0.07052 @ 2025-02-19 17:04:38
-# DO NOT MODIFY THIS OR ANYTHING ABOVE! md5sum:7dLTPUDv+MCtqj/H8Qav5w
+# Created by DBIx::Class::Schema::Loader v0.07053 @ 2026-12-11 14:18:10
+# DO NOT MODIFY THIS OR ANYTHING ABOVE! md5sum:0Th+FtRA39n1RjHCcafJUw
 
 use Data::Printer;
 use Digest::MD5 'md5_hex';
 use Crypt::URandom qw(urandom);
 use URI;
+
+# Schema::Loader does not detect PostgreSQL identity columns as auto-incrementing.
+__PACKAGE__->add_columns('+id' => { is_auto_increment => 1 });
 
 around insert => sub {
   warn np @_;
@@ -262,8 +272,46 @@ around update => sub {
   return defined $changes ? $self->$orig($changes, @rest) : $self->$orig;
 };
 
-sub display_url {
+sub redirect_url {
+  my ($self, $referer) = @_;
+  my $uri = URI->new($self->url);
+  my %existing = $uri->query_form;
+  my $source = 'adserver';
+  if (defined $referer && $referer =~ m{\Ahttps?://}i) {
+    my $host = URI->new($referer)->host;
+    if (defined $host && $host =~ /\A[a-z0-9-]+(?:\.[a-z0-9-]+)*\.?\z/i) {
+      $source = lc $host;
+      $source =~ s/\.\z//;
+      $source =~ s/\Awww\.//;
+    }
+  }
+  my @tags = (
+    [utm_source => $source],
+    [utm_medium => 'display'],
+  );
+  my $campaign = $self->campaign;
+  if ($campaign) {
+    my $client = $campaign->client;
+    my $code = $client ? $client->code . '-' . $campaign->code : $campaign->code;
+    push @tags, [utm_campaign => $code];
+  }
+  push @tags, [utm_content => $self->code];
+
+  my @missing = map { @$_ } grep { !exists $existing{$_->[0]} } @tags;
+  return $self->url unless @missing;
+
+  # Encode the new tags separately to preserve the existing query as written.
+  my $added = URI->new('');
+  $added->query_form(@missing);
+  $uri->query(join '&', grep { defined && length } ($uri->query, $added->query));
+  return $uri->as_string;
+}
+
+sub effective_display_url {
   my $self = shift;
+
+  my $override = $self->display_url;
+  return $override if defined $override && $override =~ /\S/;
 
   my $display_url = $self->url;
 
