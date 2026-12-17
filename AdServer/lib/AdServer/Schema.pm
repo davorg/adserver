@@ -15,6 +15,11 @@ __PACKAGE__->load_namespaces;
 # DO NOT MODIFY THIS OR ANYTHING ABOVE! md5sum:CIK1fdgHpO6iBswgZvQqBw
 
 sub get_schema {
+  if (($ENV{ADSERVER_STORAGE} // '') eq 'sqlite-firestore') {
+    return shift->open_catalogue($ENV{ADSERVER_CATALOGUE});
+  }
+  die "Unsupported ADSERVER_STORAGE\n" if length($ENV{ADSERVER_STORAGE} // '');
+
   my @errors;
   foreach (qw[ADSERVER_DB_HOST ADSERVER_DB_NAME ADSERVER_DB_USER ADSERVER_DB_PASS]) {
     push @errors, $_ unless defined $ENV{$_};
@@ -53,6 +58,18 @@ sub get_schema {
   $DBIx::Class::ResultSourceHandle::thaw_schema = $sch;
 
   return $sch;
+}
+
+sub open_catalogue {
+  my ($class, $path) = @_;
+  die "Set ADSERVER_CATALOGUE to an existing SQLite catalogue\n"
+    unless defined $path && -f $path;
+  require DBD::SQLite::Constants;
+  return $class->connect("dbi:SQLite:dbname=$path", '', '', {
+    quote_char => '"',
+    sqlite_unicode => 1,
+    sqlite_open_flags => DBD::SQLite::Constants::SQLITE_OPEN_READONLY(),
+  });
 }
 
 # You can replace this text with custom code or comments, and it will be preserved on regeneration

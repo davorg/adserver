@@ -1,0 +1,29 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../AdServer/lib";
+use JSON::PP;
+use AdServer::Catalogue;
+use AdServer::Schema;
+
+my ($command, @args) = @ARGV;
+if (($command // '') eq 'export' && !@args) {
+    my $driver = $ENV{ADSERVER_DB_DRIVER} // 'mysql';
+    die "Select mysql or Pg to export the catalogue\n" unless $driver eq 'mysql' || $driver eq 'Pg';
+    my $dbh = AdServer::Schema->get_schema->storage->dbh;
+    if ($driver eq 'Pg') {
+        $dbh->begin_work;
+        $dbh->do('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    } else {
+        $dbh->do('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        $dbh->do('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+    }
+    my $data = AdServer::Catalogue::export_catalogue($dbh);
+    $driver eq 'Pg' ? $dbh->rollback : $dbh->do('ROLLBACK');
+    print JSON::PP->new->utf8->canonical->pretty->encode($data);
+} elsif (($command // '') eq 'build' && @args == 2) {
+    AdServer::Catalogue::build(@args, "$FindBin::Bin/../db/catalogue.sql");
+} else {
+    die "Usage: $0 export > catalogue.json | $0 build catalogue.json catalogue.sqlite\n";
+}

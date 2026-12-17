@@ -1,0 +1,154 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../AdServer/lib";
+use DBI;
+use Digest::SHA qw();
+use File::Basename qw(dirname);
+use File::Temp qw(tempdir);
+use Getopt::Long qw(GetOptions);
+use JSON::PP;
+use AdServer::Catalogue;
+
+umask 0077;
+my ($output, $preflight, $live_from, $summary_only);
+GetOptions('output=s' => \$output, 'preflight' => \$preflight, 'live-from=s' => \$live_from, 'summary-only' => \$summary_only)
+    or die "Usage: $0 --preflight | --output DIRECTORY [--summary-only] [--live-from YYYY-MM-DD]\n";
+die "Choose --preflight or --output DIRECTORY\n" if @ARGV || ($preflight ? defined $output || $summary_only : !defined $output);
+die "Archive output already exists\n" if defined $output && (-e $output || -l $output);
+die "Invalid live-from date\n" if defined $live_from && $live_from !~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/;
+for my $key (qw(PGHOST PGDATABASE PGUSER)) {
+    die "Set $key explicitly\n" unless length($ENV{$key} // '');
+}
+
+my $json = JSON::PP->new->canonical->utf8;
+my $dbh = DBI->connect('dbi:Pg:', $ENV{PGUSER}, $ENV{PGPASSWORD},
+    { RaiseError => 1, PrintError => 0, pg_enable_utf8 => 1 });
+$dbh->begin_work;
+$dbh->do('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+my ($snapshot, $zone, $created) = $dbh->selectrow_array(
+    q{SELECT pg_export_snapshot(), current_setting('TimeZone'), CURRENT_TIMESTAMP AT TIME ZONE 'UTC'});
+$dbh->do("SET LOCAL TIME ZONE 'UTC'");
+my %report = (snapshot_utc => $created, source_session_timezone => $zone,
+    reporting_timezone => 'UTC');
+for my $table (qw(client campaign ad impression click)) {
+    $report{tables}{$table} = {
+        rows => 0 + $dbh->selectrow_array("SELECT count(*) FROM $table"),
+        relation_bytes => 0 + $dbh->selectrow_array("SELECT pg_total_relation_size('$table')"),
+    };
+}
+for my $table (qw(impression click)) {
+    my $event = $dbh->selectrow_hashref(qq{
+        SELECT min(event.timestamp)::text AS first_utc, max(event.timestamp)::text AS last_utc,
+               count(*) FILTER (WHERE event.ad_id IS NULL) AS unassigned,
+               count(*) FILTER (WHERE event.ad_id IS NOT NULL AND ad.id IS NULL) AS orphaned
+        FROM $table AS event LEFT JOIN ad ON ad.id = event.ad_id
+    });
+    @{$report{tables}{$table}}{keys %$event} = values %$event;
+}
+$report{orphaned_campaigns} = 0 + $dbh->selectrow_array(q{
+    SELECT count(*) FROM campaign LEFT JOIN client ON client.id=campaign.client_id
+    WHERE campaign.client_id IS NOT NULL AND client.id IS NULL
+});
+$report{orphaned_ads} = 0 + $dbh->selectrow_array(q{
+    SELECT count(*) FROM ad LEFT JOIN campaign ON campaign.id=ad.campaign_id
+    WHERE ad.campaign_id IS NOT NULL AND campaign.id IS NULL
+});
+$report{orphaned_impression_links} = 0 + $dbh->selectrow_array(q{
+    SELECT count(*) FROM click LEFT JOIN impression ON impression.id=click.impression_id
+    WHERE click.impression_id IS NOT NULL AND impression.id IS NULL
+});
+my $token_predicate = q{token ~ '^[0-9a-f]{32}$' AND impression.ad_id IS NOT NULL AND ad.id IS NOT NULL};
+my $token_stats = $dbh->selectrow_hashref(qq{
+    SELECT count(token) AS non_null_tokens,
+           count(*) FILTER (WHERE $token_predicate) AS eligible_tokens,
+           COALESCE(sum(32 + 8 + octet_length(COALESCE(impression.referer, '')))
+               FILTER (WHERE $token_predicate), 0) AS token_payload_bytes
+    FROM impression LEFT JOIN ad ON ad.id = impression.ad_id
+});
+$report{tokens} = $token_stats;
+$report{token_backfill_documents} = 0 + $token_stats->{eligible_tokens};
+$report{minimum_backfill_days_at_14000_writes_per_day} = int(($token_stats->{eligible_tokens} + 13999) / 14000);
+$report{token_backfill_usd_at_europe_west1_default_rate_before_free_quota} =
+    sprintf('%.2f', $token_stats->{eligible_tokens} * 0.099 / 100_000);
+if ($preflight) {
+    print $json->pretty->encode(\%report);
+    $dbh->rollback;
+    exit;
+}
+
+my $work = tempdir('.archive-pg-XXXXXX', DIR => dirname($output), CLEANUP => 1);
+sub private_file {
+    my ($filename) = @_;
+    open my $fh, '>:raw', "$work/$filename" or die "Open $filename: $!\n";
+    return $fh;
+}
+sub write_json {
+    my ($name, $data) = @_;
+    my $fh = private_file($name);
+    print {$fh} $json->encode($data) . "\n" or die "Write $name: $!\n";
+    close $fh or die "Close $name: $!\n";
+}
+if (!$summary_only) {
+    system('pg_dump', '--format=plain', '--no-owner', '--no-privileges', '--no-password',
+        "--snapshot=$snapshot", "--file=$work/database.neon.sql") == 0 or die "pg_dump failed\n";
+    system("$FindBin::Bin/portable-pg-dump", "$work/database.neon.sql", "$work/database.sql") == 0
+        or die "Portable dump conversion failed\n";
+    system('gzip', '--', "$work/database.neon.sql") == 0 or die "Compress raw PostgreSQL dump failed\n";
+}
+write_json('catalogue.json', AdServer::Catalogue::export_catalogue($dbh));
+
+my %days;
+for my $table (qw(impression click)) {
+    my $metric = $table eq 'impression' ? 'impressions' : 'clicks';
+    my $rows = $dbh->selectall_arrayref(qq{
+        SELECT event.timestamp::date::text AS day, COALESCE(ad.id::text, 'unassigned') AS bucket,
+               count(*) AS quantity
+        FROM $table AS event LEFT JOIN ad ON ad.id = event.ad_id
+        GROUP BY 1, 2 ORDER BY 1, 2
+    });
+    my $total = 0;
+    for my $row (@$rows) {
+        my ($day, $bucket, $quantity) = @$row;
+        $days{$day}{$bucket}{$metric} = 0 + $quantity;
+        $total += $quantity;
+    }
+    die "Historical $metric totals do not match the snapshot\n" unless $total == $report{tables}{$table}{rows};
+}
+write_json('history.json', { version => 1, days => \%days,
+    defined $live_from ? (live_from => $live_from) : () });
+
+if (!$summary_only) {
+    my $tokens = private_file('impression-lookups.ndjson');
+    $dbh->do(qq{
+        DECLARE legacy_tokens NO SCROLL CURSOR FOR
+        SELECT token, impression.ad_id, impression.referer FROM impression
+        JOIN ad ON ad.id = impression.ad_id WHERE $token_predicate ORDER BY token
+    });
+    my $count = 0;
+    while (my $rows = $dbh->selectall_arrayref('FETCH 1000 FROM legacy_tokens')) {
+        last unless @$rows;
+        for my $row (@$rows) {
+            print {$tokens} $json->encode($row) . "\n" or die "Write impression lookups: $!\n";
+            ++$count;
+        }
+    }
+    close $tokens or die "Close impression lookups: $!\n";
+    die "Impression lookup count does not match the snapshot\n" unless $count == $token_stats->{eligible_tokens};
+}
+$dbh->rollback;
+write_json('manifest.json', \%report);
+
+my $checksums = private_file('SHA256SUMS');
+my @files = qw(catalogue.json history.json manifest.json);
+push @files, qw(database.sql database.neon.sql.gz impression-lookups.ndjson) unless $summary_only;
+for my $file (@files) {
+    open my $fh, '<:raw', "$work/$file" or die "Read $file: $!\n";
+    my $hash = Digest::SHA->new(256)->addfile($fh)->hexdigest;
+    print {$checksums} "$hash  $file\n" or die "Write checksums: $!\n";
+}
+close $checksums or die "Close checksums: $!\n";
+die "Archive output already exists\n" if -e $output || -l $output;
+rename $work, $output or die "Install archive: $!\n";
+print "$output\n";

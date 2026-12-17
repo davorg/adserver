@@ -1,0 +1,38 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../AdServer/lib";
+use File::Basename qw(dirname);
+use File::Temp qw(tempfile);
+use Getopt::Long qw(GetOptions);
+use JSON::PP;
+use AdServer::EventStore::Firestore;
+
+umask 0077;
+my ($out, $adc);
+GetOptions('output=s' => \$out, 'operator-adc' => \$adc)
+    or die "Usage: $0 --output path.ndjson [--operator-adc]\n";
+die "Select a new --output path\n" unless defined $out && !-e $out && !-l $out && !@ARGV;
+my $store = AdServer::EventStore::Firestore->for_operator($adc);
+my $json = JSON::PP->new->utf8->canonical;
+my ($fh, $temp) = tempfile('.events-XXXXXX', DIR => dirname($out), UNLINK => 1);
+my %counts;
+for my $collection (qw(impressions clicks)) {
+    my $next;
+    $counts{$collection} = 0;
+    do {
+        my $page = $store->live_event_page($collection, $next);
+        $next = $page->{next};
+        for my $event (@{ $page->{events} }) {
+            print {$fh} $json->encode({ collection => $collection, event => $event }) . "\n"
+                or die "Write event export: $!\n";
+            ++$counts{$collection};
+        }
+    } while (defined $next && length $next);
+}
+print {$fh} $json->encode({ counts => \%counts, project => $ENV{ADSERVER_FIRESTORE_PROJECT},
+    database => $ENV{ADSERVER_FIRESTORE_DATABASE} // '(default)' }) . "\n" or die "Write event footer: $!\n";
+close $fh or die "Close event export: $!\n";
+link $temp, $out or die "Install event export: $!\n";
+print "$counts{impressions} impressions, $counts{clicks} clicks exported\n";

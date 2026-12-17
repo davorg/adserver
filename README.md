@@ -169,3 +169,57 @@ embeds remain available. This policy belongs on the ad service, not the publishe
 sites. It does not authenticate publishers or remove historical impressions.
 After deployment, compare daily crawler-labelled impressions over several days
 rather than expecting the existing totals to fall.
+
+## SQLite and Firestore mode
+
+The opt-in `ADSERVER_STORAGE=sqlite-firestore` mode serves clients, campaigns
+and ads from a read-only SQLite file, records events in Firestore, and reads
+pre-cutover counts from an immutable JSON summary. Unset this variable for
+legacy SQL deployments. PostgreSQL tools and the legacy PostgreSQL runtime use
+the optional CPAN feature `pg`.
+
+For the initial catalogue, load the application DB environment, select the
+driver, then run `bin/catalogue export`. The export reads only standing data
+in one snapshot. Keep the resulting UTF-8 JSON in a private working directory.
+Edit the JSON, run `bin/catalogue build catalogue.json catalogue.sqlite` to
+validate it, and build and deploy the image using [DEPLOY.md](DEPLOY.md).
+Preserve IDs, ad hashes and parent relationships. Disable old entries instead
+of removing them. The image build checks against the most recently deployed
+catalogue supplied by the operator.
+
+To run locally with a test catalogue and the Firestore emulator:
+
+```sh
+export ADSERVER_STORAGE=sqlite-firestore
+export ADSERVER_CATALOGUE=/path/to/catalogue.sqlite
+export ADSERVER_FIRESTORE_PROJECT=demo-adserver
+export ADSERVER_FIRESTORE_EMULATOR=127.0.0.1:8924
+plackup AdServer/bin/app.psgi
+```
+
+Use `ADSERVER_HISTORY_BASELINE` to load an aggregate history file. The format
+is `{"version":1,"live_from":"2026-12-17","days":{"2026-12-17":{"123":{"impressions":12,"clicks":2},"unassigned":{"impressions":1}}}}`.
+Dates and timestamps are UTC. The first live date is inclusive. All-time totals
+derive the historical contribution from these same days. The production
+cutover starts Firestore empty. Clicks for pre-cutover tokens still redirect
+and count, with no link to the old impression.
+
+An impression contains a stable ad ID, a random token, an RFC 3339 UTC event
+time and the existing request metadata. Clicks have separately generated event
+IDs, a referer and a nullable impression token. Each event is committed
+atomically with its all-time and daily counters. When Firestore is unavailable,
+advert HTML and redirects still work after a bounded wait. Some events can be
+lost during outages. Logs distinguish quota, timeout, lookup and other
+failures without event or request data. The dashboard caches current aggregates per worker for five minutes and
+closed days for up to a day. It shows an error if fresh data is unavailable.
+
+Run offline storage tests with:
+
+```sh
+prove -IAdServer/lib AdServer/t/008_split_storage.t AdServer/t/009_firestore.t
+ADSERVER_TEST_FIRESTORE_EMULATOR=127.0.0.1:8924 prove -IAdServer/lib AdServer/t/009_firestore.t
+ADSERVER_TEST_POSTGRES=1 prove -IAdServer/lib AdServer/t/010_pg_archive.t
+```
+
+See [CODEBASE.md](CODEBASE.md) for the storage interface and [DEPLOY.md](DEPLOY.md)
+for archival, cutover and rollback.

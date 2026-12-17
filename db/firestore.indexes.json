@@ -1,0 +1,9 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "impressions", "fieldPath": "*", "indexes": [] },
+    { "collectionGroup": "clicks", "fieldPath": "*", "indexes": [] },
+    { "collectionGroup": "totals", "fieldPath": "*", "indexes": [] },
+    { "collectionGroup": "days", "fieldPath": "counts", "indexes": [] }
+  ]
+}

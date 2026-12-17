@@ -15,7 +15,10 @@ requires "Digest::MD5" => "0";
 requires "DateTime" => "0";
 requires "Crypt::URandom" => "0";
 requires "URI" => "0";
-requires "DBD::Pg" => "0";
+requires "DBD::SQLite" => "0";
+requires "HTTP::Tiny" => "0.088";
+requires "IO::Socket::SSL" => "0";
+requires "Net::SSLeay" => "0";
 
 recommends "YAML"                    => "0";
 recommends "URL::Encode::XS"         => "0";
@@ -57,4 +60,8 @@ on "test" => sub {
 
 feature 'mysql', 'MariaDB support and regression tests' => sub {
     requires "DBD::mysql" => "0";
+};
+
+feature 'pg', 'Legacy PostgreSQL runtime and migration tools' => sub {
+    requires "DBD::Pg" => "0";
 };

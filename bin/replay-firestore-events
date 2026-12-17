@@ -1,0 +1,112 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use DBI;
+use Digest::SHA qw(sha256_hex);
+use Getopt::Long qw(GetOptions);
+use JSON::PP;
+
+my ($input, $database);
+GetOptions('input=s' => \$input, 'confirm-target=s' => \$database)
+    or die "Usage: $0 --input path.ndjson --confirm-target DATABASE\n";
+die "Set --input and confirm the database named by PGDATABASE\n"
+    unless $input && $database && $database eq ($ENV{PGDATABASE} // '') && !@ARGV;
+for my $key (qw(PGHOST PGDATABASE PGUSER)) {
+    die "Set $key explicitly\n" unless length($ENV{$key} // '');
+}
+
+open my $file, '<:raw', $input or die "Open event export: $!\n";
+my $json = JSON::PP->new->utf8->canonical;
+my $dbh = DBI->connect('dbi:Pg:', $ENV{PGUSER}, $ENV{PGPASSWORD},
+    { RaiseError => 1, PrintError => 0, pg_enable_utf8 => 1 });
+$dbh->begin_work;
+$dbh->do("SET LOCAL TIME ZONE 'UTC'");
+$dbh->do('LOCK TABLE impression, click IN SHARE ROW EXCLUSIVE MODE');
+$dbh->do(q{
+    CREATE TABLE IF NOT EXISTS adserver_firestore_replay (
+        project text NOT NULL,
+        database text NOT NULL,
+        click_id char(32) NOT NULL,
+        digest char(64) NOT NULL,
+        PRIMARY KEY (project, database, click_id)
+    )
+});
+my $add_impression = $dbh->prepare(q{
+    INSERT INTO impression(ad_id, referer, timestamp, medium, ip_addr, user_agent, token)
+    VALUES (?, ?, ?::timestamptz AT TIME ZONE 'UTC', ?, ?, ?, ?)
+    ON CONFLICT (token) DO NOTHING RETURNING id
+});
+my $verify_impression = $dbh->prepare(q{
+    SELECT id FROM impression WHERE token = ?
+      AND ad_id IS NOT DISTINCT FROM ? AND referer IS NOT DISTINCT FROM ?
+      AND timestamp = (?::timestamptz AT TIME ZONE 'UTC')
+      AND medium IS NOT DISTINCT FROM ? AND rtrim(ip_addr) IS NOT DISTINCT FROM ?
+      AND user_agent IS NOT DISTINCT FROM ?
+});
+my $add_click = $dbh->prepare(q{
+    INSERT INTO click(ad_id, referer, timestamp, medium, impression_id)
+    VALUES (?, ?, ?::timestamptz AT TIME ZONE 'UTC', ?, ?)
+});
+# Validate the complete file before applying any writes. Spool clicks to a
+# temporary PostgreSQL table so even large exports can be replayed atomically.
+$dbh->do(q{CREATE TEMP TABLE pending_clicks (id char(32) PRIMARY KEY, payload text NOT NULL) ON COMMIT DROP});
+my $spool_click = $dbh->prepare('INSERT INTO pending_clicks(id, payload) VALUES (?, ?)');
+my %counts = (impressions => 0, clicks => 0);
+my $footer;
+while (my $line = <$file>) {
+    die "Unexpected data after event export footer\n" if $footer;
+    my $row = $json->decode($line);
+    if ($row->{counts}) {
+        $footer = $row;
+        next;
+    }
+    my $collection = $row->{collection};
+    my $event = $row->{event};
+    die "Invalid event in export\n" unless exists $counts{$collection} && ref $event eq 'HASH'
+        && ($event->{id} // '') =~ /\A[0-9a-f]{32}\z/
+        && ($event->{timestamp} // '') =~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z\z/;
+    ++$counts{$collection};
+    if ($collection eq 'clicks') {
+        $spool_click->execute($event->{id}, $line);
+        next;
+    }
+    my @values = @$event{qw(ad_id referer timestamp medium ip_addr user_agent)};
+    $add_impression->execute(@values, $event->{id});
+    next if $add_impression->fetchrow_array;
+    $verify_impression->execute($event->{id}, @values);
+    die "An impression token conflicts with the PostgreSQL event\n" unless $verify_impression->fetchrow_array;
+}
+die "Missing or invalid event export footer\n" unless $footer &&
+    ($footer->{project} // '') =~ /\A[a-z][a-z0-9-]+\z/ &&
+    ($footer->{database} // '') =~ /\A(?:\(default\)|[a-z][a-z0-9-]+)\z/ &&
+    $json->encode($footer->{counts}) eq $json->encode(\%counts);
+
+my $check_replay = $dbh->prepare(q{SELECT digest FROM adserver_firestore_replay
+    WHERE project = ? AND database = ? AND click_id = ?});
+my $mark_replay = $dbh->prepare(q{INSERT INTO adserver_firestore_replay(project, database, click_id, digest)
+    VALUES (?, ?, ?, ?)});
+my $find_impression = $dbh->prepare('SELECT id FROM impression WHERE token = ? AND ad_id = ?');
+$dbh->do('DECLARE replay_clicks NO SCROLL CURSOR FOR SELECT payload FROM pending_clicks ORDER BY id');
+while (my $batch = $dbh->selectcol_arrayref('FETCH 500 FROM replay_clicks')) {
+    last unless @$batch;
+    for my $line (@$batch) {
+        my $event = $json->decode($line)->{event};
+        my @key = ($footer->{project}, $footer->{database}, $event->{id});
+        my $digest = sha256_hex($json->encode($event));
+        $check_replay->execute(@key);
+        if (my ($stored) = $check_replay->fetchrow_array) {
+            die "A replayed click changed since the previous run\n" unless $stored eq $digest;
+            next;
+        }
+        my $impression_id;
+        if (defined $event->{impression_token}) {
+            $find_impression->execute($event->{impression_token}, $event->{ad_id});
+            ($impression_id) = $find_impression->fetchrow_array;
+            die "A click references a missing impression\n" unless defined $impression_id;
+        }
+        $add_click->execute(@$event{qw(ad_id referer timestamp medium)}, $impression_id);
+        $mark_replay->execute(@key, $digest);
+    }
+}
+$dbh->commit;
+print "$counts{impressions} impressions, $counts{clicks} clicks verified in PostgreSQL\n";

@@ -1,4 +1,4 @@
-<% click_url = BLOCK %>/ad/<% ad.hash %>?impression=<% impression.token | uri %><% END %>
+<% click_url = BLOCK %>/ad/<% ad.hash %>?impression=<% impression_token | uri %><% END %>
 <html>
   <head>
     <title><% ad.heading | html %></title>

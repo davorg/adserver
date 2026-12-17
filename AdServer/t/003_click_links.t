@@ -22,7 +22,7 @@ for my $referer (
         $tt->process('standard.tt', {
             request => { base => 'https://ads.example/' },
             referer => $referer,
-            impression => { token => 'a' x 32 },
+            impression_token => 'a' x 32,
             ad => {
                 hash => 'abc123',
                 heading => 'Example',
@@ -48,7 +48,7 @@ for my $referer (
 my $html;
 $tt->process('standard.tt', {
     request => { base => 'https://ads.example/' },
-    impression => { token => 'a' x 32 },
+    impression_token => 'a' x 32,
     ad => {
         hash => 'abc123', heading => '<script>alert("heading")</script>',
         body_text => '<b>Plain & simple</b>',

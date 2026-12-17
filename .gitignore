@@ -7,3 +7,6 @@ AdServer/public/images/client/*
 # Local container build and deployment outputs.
 image_ref.txt
 service_url.txt
+
+# Private migration inputs and archives.
+.adserver-private/

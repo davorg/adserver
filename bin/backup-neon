@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -z "${PGHOST:-}" ]]; then
+    env_file="${NEON_ENV_FILE:-$repo_root/neon}"
+    [[ -r "$env_file" ]] || { echo "Set libpq variables or point NEON_ENV_FILE to your local Neon shell configuration" >&2; exit 1; }
+    set -a
+    source "$env_file"
+    set +a
+fi
+case "${PGHOST:-}" in
+    *.neon.tech) ;;
+    *) echo "Expected a Neon host in PGHOST" >&2; exit 1 ;;
+esac
+
+# A direct connection is required to share the snapshot with pg_dump.
+export PGHOST="${PGHOST/-pooler./.}"
+export PGSSLMODE=verify-full PGSSLROOTCERT=system
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-8}"
+exec "$repo_root/bin/archive-pg" "$@"

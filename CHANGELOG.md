@@ -5,6 +5,23 @@ Notable changes to AdServer are recorded here. Versions use Semantic Versioning
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-17
+
+### Added
+
+- Opt-in read-only SQLite catalogue bundled in the Cloud Run image, with
+  offline standing-data export and validation.
+- Firestore impression, click and attribution storage with atomic daily and
+  all-time counters and bounded request retries.
+- Private PostgreSQL archive, historical summary and resumable legacy token
+  import, with cutover and rollback tooling.
+
+### Changed
+
+- In split storage mode, adverts and validated redirects remain available
+  during tracking failures. Reporting combines the historical summary with
+  live counters and surfaces unavailable data.
+
 ## 0.7.0 — 2026-12-11
 
 ### Added

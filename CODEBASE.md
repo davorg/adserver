@@ -227,3 +227,35 @@ these to populate linked Client/Campaign/Ad dropdowns, with All at each level.
 Requests still use the most specific selected `scope`, preserving the existing
 JSON endpoint contract. Bookmarks retain all three selections; older scope-only
 bookmarks restore their parent hierarchy.
+
+## SQLite and Firestore mode
+
+In split-storage mode, existing DBIx::Class catalogue lookups use native
+SQLite read-only open flags. The SQLite file contains only `client`,
+`campaign`, and `ad`. `AdServer::EventStore::Memory` provides the same
+application interface as `AdServer::EventStore::Firestore` for route tests.
+
+| Method | Input and output |
+| --- | --- |
+| `record_impression` | Takes `{id => $token, ad_id => 123, timestamp => '2026-12-17T09:30:00Z', referer => $referer, ip_addr => $ip, user_agent => $agent}`. Returns true on commit. |
+| `find_impression` | Takes `($token, 123)`. Returns `{referer => $referer}` for a token belonging to that ad, or undef for a missing token or another ad. A found row can have a null referer. |
+| `record_click` | Takes `{id => $random_id, ad_id => 123, timestamp => $utc_time, referer => $referer, impression_token => $token_or_undef}`. Returns true on commit. |
+| `totals_by_ad` | Returns `{123 => {impressions => 6, clicks => 2}}` with an optional `unassigned` bucket. |
+| `daily_counts` | Takes inclusive UTC days `('2026-12-16', '2026-12-17')`. Returns `{'2026-12-17' => {123 => {clicks => 2}}}`. Missing dates and metrics are absent. |
+
+Methods throw a short operational error for failures such as `timeout`,
+`quota_exhausted`, `authentication`, or `event_id_conflict`. The Firestore
+implementation stores the raw event in `impressions/{token}` or
+`clicks/{random_event_id}`. The request creates the event conditionally and
+increments `totals/{ad_id}` and `days/{YYYY-MM-DD}` in the same commit.
+Retrying a commit uses the same payload and verifies previously stored
+events before treating a duplicate as success. Legacy tokens share the impression document namespace and carry a lookup-only
+marker. Backfilling them leaves the counters unchanged.
+
+The daily document's `counts` map uses `ad_<ID>` and `unassigned` keys.
+Firestore's document limit is 1 MiB
+([Firestore limits](https://cloud.google.com/firestore/quotas#collections_documents_and_fields)).
+Monitor daily document size and contention as the catalogue grows. Raw
+event storage grows with traffic, with no automatic expiry. Reporting
+combines historical summaries with live aggregate reads, never scanning raw
+events during a dashboard request.

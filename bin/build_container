@@ -39,6 +39,38 @@ if [[ ! -d "$images_dir" ]] || [[ -z "$(find "$images_dir" -type f -print -quit)
 fi
 echo "Packaging $(find "$images_dir" -type f | wc -l) client image files."
 
+storage="${ADSERVER_STORAGE:-}"
+build_args=()
+case "$storage" in
+    "")
+        ;;
+    sqlite-firestore)
+        : "${CATALOGUE_SOURCE:?Set CATALOGUE_SOURCE to the private catalogue JSON}"
+        : "${CATALOGUE_PREVIOUS:?Set CATALOGUE_PREVIOUS to the last deployed catalogue JSON (the export on first build)}"
+        : "${HISTORY_BASELINE:?Set HISTORY_BASELINE to the historical summary JSON}"
+        # BuildKit mounts these outside the build context. Only the generated
+        # SQLite file and aggregate baseline are copied into the final image.
+        # BuildKit ignores secret contents when calculating cache keys.
+        key="$(perl -MDigest::SHA -e '
+            my $combined = Digest::SHA->new(256);
+            for my $file (@ARGV) {
+                open my $fh, "<:raw", $file or die "Open catalogue input: $!\n";
+                $combined->add(Digest::SHA->new(256)->addfile($fh)->digest);
+            }
+            print $combined->hexdigest;
+        ' "$CATALOGUE_SOURCE" "$CATALOGUE_PREVIOUS" "$HISTORY_BASELINE")"
+        build_args+=(--build-arg "CATALOGUE_INPUT_DIGEST=$key"
+            --secret "id=catalogue,src=$CATALOGUE_SOURCE"
+            --secret "id=previous_catalogue,src=$CATALOGUE_PREVIOUS"
+            --secret "id=history,src=$HISTORY_BASELINE"
+            --target sqlite-firestore)
+        ;;
+    *)
+        echo "Error: Unsupported ADSERVER_STORAGE" >&2
+        exit 1
+        ;;
+esac
+
 docker info >/dev/null
 gcloud artifacts repositories describe "$AR_REPO" \
     --project "$PROJECT_ID" --location "$REGION" >/dev/null
@@ -46,7 +78,7 @@ gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
 
 docker build --pull --platform linux/amd64 \
     --file "$repo_root/Dockerfile" --tag "$image_tag" \
-    --label "org.opencontainers.image.version=${version}" "$repo_root"
+    --label "org.opencontainers.image.version=${version}" "${build_args[@]}" "$repo_root"
 docker push "$image_tag"
 
 digest="$(gcloud artifacts docker images describe "$image_tag" \

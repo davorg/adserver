@@ -327,21 +327,26 @@ sub effective_display_url {
 
 sub serve {
   my $self = shift;
-  my ($request) = @_;
+  my ($request, $record_impression) = @_;
 
-  my $impression = $self->add_to_impressions({
-    token      => unpack('H*', urandom(16)),
+  my $token = unpack('H*', urandom(16));
+  my $metadata = {
     ip_addr    => ($request->remote_address // 'Unknown address'),
     user_agent => ($request->user_agent // 'Unknown UA'),
     referer    => ($request->referer // 'Unknown referer'),
-  });
+  };
+  if ($record_impression) {
+    $record_impression->($token, $self->id, $metadata);
+  } else {
+    $self->add_to_impressions({ token => $token, %$metadata });
+  }
 
   return [
     'standard',
     {
       request => $request,
       ad      => $self,
-      impression => $impression,
+      impression_token => $token,
     },
     {
       layout => undef

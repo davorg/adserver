@@ -1,0 +1,28 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+
+umask 0077;
+
+my ($source, $destination) = @ARGV;
+die "Usage: $0 source.sql destination.sql\n"
+    unless @ARGV == 2 && !-e $destination && !-l $destination;
+open my $input, '<:raw', $source or die "Open source dump: $!\n";
+open my $output, '>:raw', $destination or die "Open portable dump: $!\n";
+my ($in_copy, $removed);
+while (defined(my $line = <$input>)) {
+    # Neon can emit this internal column-version option. Core PostgreSQL
+    # rejects it. Never interpret COPY data as DDL.
+    if (!$in_copy && $line =~ /\AALTER TABLE ONLY .+ ALTER COLUMN .+ SET \(pg_attver=[0-9]+\);\r?\n\z/) {
+        ++$removed;
+        next;
+    }
+    print {$output} $line or die "Write portable dump: $!\n";
+    if ($in_copy) {
+        $in_copy = 0 if $line eq "\\.\n";
+    } else {
+        $in_copy = 1 if $line =~ /\ACOPY .+ FROM stdin;\r?\n\z/;
+    }
+}
+close $output or die "Close portable dump: $!\n";
+print "Removed ", ($removed // 0), " Neon internal column options\n";

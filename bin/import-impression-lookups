@@ -1,0 +1,70 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../AdServer/lib";
+use Digest::SHA qw();
+use Fcntl qw(LOCK_EX O_CREAT O_RDWR);
+use File::Basename qw(dirname);
+use File::Temp qw(tempfile);
+use Getopt::Long qw(GetOptions);
+use JSON::PP;
+use Time::HiRes qw(sleep time);
+use AdServer::Catalogue;
+use AdServer::EventStore::Firestore;
+
+umask 0077;
+my ($path, $checkpoint, $budget, $rate, $operator_adc);
+$rate = 100;
+GetOptions('input=s' => \$path, 'checkpoint=s' => \$checkpoint, 'write-budget=i' => \$budget,
+    'writes-per-second=i' => \$rate, 'operator-adc' => \$operator_adc)
+    or die "Invalid import options\n";
+die "Set --input, --checkpoint and positive --write-budget; optional --writes-per-second (default 100)\n"
+    unless !@ARGV && $path && $checkpoint && ($budget // 0) > 0 && $rate > 0 && $rate <= 100;
+sysopen my $lock, "$checkpoint.lock", O_RDWR | O_CREAT, 0600 or die "Open import lock: $!\n";
+flock($lock, LOCK_EX) or die "Lock checkpoint: $!\n";
+open my $input, '<:raw', $path or die "Open input: $!\n";
+my $digest = Digest::SHA->new(256)->addfile($input)->hexdigest;
+my $target = join '/', $ENV{ADSERVER_FIRESTORE_EMULATOR} // 'production',
+    $ENV{ADSERVER_FIRESTORE_PROJECT} // '', $ENV{ADSERVER_FIRESTORE_DATABASE} // '(default)';
+my $state = { sha256 => $digest, target => $target, offset => 0, verified => 0 };
+if (-e $checkpoint) {
+    $state = AdServer::Catalogue::read_json($checkpoint);
+    die "Checkpoint belongs to a different import\n"
+        unless $state->{sha256} eq $digest && $state->{target} eq $target;
+}
+seek($input, $state->{offset}, 0) or die "Seek input: $!\n";
+
+my $store = AdServer::EventStore::Firestore->for_operator($operator_adc);
+my $json = JSON::PP->new->canonical->utf8;
+# Create-only writes can commit at most once per input token, even on retries.
+my $remaining_rows = $budget;
+while ($remaining_rows > 0) {
+    my $started = time;
+    my @batch;
+    for (1 .. ($remaining_rows < 100 ? $remaining_rows : 100)) {
+        my $line = <$input>;
+        last unless defined $line;
+        my $row = $json->decode($line);
+        die "Invalid lookup row\n" unless ref $row eq 'ARRAY' && @$row == 3 && defined $row->[1];
+        push @batch, $row;
+    }
+    last unless @batch;
+    my $ok = eval { $store->import_impression_lookups(\@batch); 1 };
+    if (!$ok) {
+        my ($reason) = $@ =~ /\A([a-z_]+)\n\z/;
+        die "Import stopped at batch starting on row " . ($state->{verified} + 1) . ": " . ($reason // 'unexpected_error') . "\n";
+    }
+    $state->{offset} = tell($input);
+    $state->{verified} += @batch;
+    $remaining_rows -= @batch;
+    my ($fh, $temp) = tempfile('.lookup-checkpoint-XXXXXX', DIR => dirname($checkpoint), UNLINK => 1);
+    print {$fh} $json->encode($state) or die "Write checkpoint: $!\n";
+    close $fh or die "Close checkpoint: $!\n";
+    rename $temp, $checkpoint or die "Install checkpoint: $!\n";
+    my $delay = @batch / $rate - (time - $started);
+    sleep($delay) if $delay > 0;
+}
+my $remaining = !eof($input);
+print "$state->{verified} rows verified; ", ($remaining ? 'resume required' : 'complete'), "\n";
+exit($remaining ? 2 : 0);

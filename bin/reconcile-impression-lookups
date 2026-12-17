@@ -1,0 +1,36 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use JSON::PP;
+
+my ($first, $final) = @ARGV;
+die "Usage: $0 initial-lookups.ndjson final-lookups.ndjson > delta.ndjson\n" unless @ARGV == 2;
+open my $initial, '<:raw', $first or die "Open initial lookup file: $!\n";
+open my $latest, '<:raw', $final or die "Open final lookup file: $!\n";
+binmode STDOUT, ':raw';
+my $json = JSON::PP->new->utf8->canonical;
+
+sub read_row {
+    my ($fh, $previous) = @_;
+    my $line = <$fh>;
+    return undef unless defined $line;
+    my $row = $json->decode($line);
+    die "Invalid or unsorted lookup export\n" unless ref $row eq 'ARRAY' && @$row == 3 &&
+        ($row->[0] // '') =~ /\A[0-9a-f]{32}\z/ && (!defined $previous || $row->[0] gt $previous);
+    return $row;
+}
+
+my $old = read_row($initial);
+my $previous;
+while (my $new = read_row($latest, $previous)) {
+    $previous = $new->[0];
+    die "An initial lookup is missing from the final snapshot\n" if $old && $old->[0] lt $new->[0];
+    if ($old && $old->[0] eq $new->[0]) {
+        die "A historical lookup changed; review the snapshots before proceeding\n"
+            unless $json->encode($old) eq $json->encode($new);
+        $old = read_row($initial, $old->[0]);
+    } else {
+        print $json->encode($new) . "\n" or die "Write lookup delta: $!\n";
+    }
+}
+die "Final snapshot is missing initial lookups\n" if $old;

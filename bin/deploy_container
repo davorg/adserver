@@ -33,9 +33,6 @@ if [[ "$IMAGE_REF" != "${image_path}@${digest}" || ! "$digest" =~ ^sha256:[a-f0-
     echo "Error: IMAGE_REF must be an immutable digest in $image_path" >&2
     exit 1
 fi
-for version in "$DB_PASSWORD_SECRET_VERSION" "$DB_HOST_SECRET_VERSION" "$DB_USER_SECRET_VERSION"; do
-    [[ "$version" =~ ^[1-9][0-9]*$ ]] || { echo "Error: secret version must be numeric" >&2; exit 1; }
-done
 [[ "$WORKERS" =~ ^[1-9][0-9]*$ ]] || { echo "Error: WORKERS must be positive" >&2; exit 1; }
 [[ "$ALLOW_UNAUTH" == true || "$ALLOW_UNAUTH" == false ]] || { echo "Error: ALLOW_UNAUTH must be true or false" >&2; exit 1; }
 command -v gcloud >/dev/null 2>&1 || { echo "Error: gcloud is required" >&2; exit 1; }
@@ -47,9 +44,37 @@ args=(
     --service-account "$RUNTIME_SERVICE_ACCOUNT"
     --memory "$MEMORY" --cpu 1 --concurrency "$CONCURRENCY" --timeout 60
     --min-instances "$MIN_INSTANCES" --max-instances "$MAX_INSTANCES"
-    --update-env-vars "DANCER_ENVIRONMENT=cloud_run,PLACK_ENV=production,WORKERS=${WORKERS},ADSERVER_DB_DRIVER=Pg,ADSERVER_DB_NAME=${DB_NAME},ADSERVER_DB_PORT=5432,PGSSLMODE=verify-full,PGSSLROOTCERT=system"
-    --update-secrets "ADSERVER_DB_HOST=${DB_HOST_SECRET}:${DB_HOST_SECRET_VERSION},ADSERVER_DB_USER=${DB_USER_SECRET}:${DB_USER_SECRET_VERSION},ADSERVER_DB_PASS=${DB_PASSWORD_SECRET}:${DB_PASSWORD_SECRET_VERSION}"
 )
+runtime_env="DANCER_ENVIRONMENT=cloud_run,PLACK_ENV=production,WORKERS=${WORKERS}"
+case "${ADSERVER_STORAGE:-}" in
+    "")
+        for version in "$DB_PASSWORD_SECRET_VERSION" "$DB_HOST_SECRET_VERSION" "$DB_USER_SECRET_VERSION"; do
+            [[ "$version" =~ ^[1-9][0-9]*$ ]] || { echo "Error: secret version must be numeric" >&2; exit 1; }
+        done
+        args+=(--remove-env-vars ADSERVER_STORAGE,ADSERVER_FIRESTORE_PROJECT,ADSERVER_FIRESTORE_DATABASE
+            --update-env-vars "$runtime_env,ADSERVER_DB_DRIVER=Pg,ADSERVER_DB_NAME=${DB_NAME},ADSERVER_DB_PORT=5432,PGSSLMODE=verify-full,PGSSLROOTCERT=system"
+            --update-secrets "ADSERVER_DB_HOST=${DB_HOST_SECRET}:${DB_HOST_SECRET_VERSION},ADSERVER_DB_USER=${DB_USER_SECRET}:${DB_USER_SECRET_VERSION},ADSERVER_DB_PASS=${DB_PASSWORD_SECRET}:${DB_PASSWORD_SECRET_VERSION}")
+        ;;
+    sqlite-firestore)
+        : "${ADSERVER_FIRESTORE_PROJECT:?Set ADSERVER_FIRESTORE_PROJECT}"
+        firestore_database="${ADSERVER_FIRESTORE_DATABASE:-(default)}"
+        [[ "$ADSERVER_FIRESTORE_PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || { echo "Error: invalid Firestore project ID" >&2; exit 1; }
+        [[ "$firestore_database" == '(default)' || "$firestore_database" =~ ^[a-z][a-z0-9-]{2,61}[a-z0-9]$ ]] || { echo "Error: invalid Firestore database ID" >&2; exit 1; }
+        args+=(--remove-env-vars ADSERVER_DB_DRIVER,ADSERVER_DB_NAME,ADSERVER_DB_PORT,PGSSLMODE,PGSSLROOTCERT,ADSERVER_FIRESTORE_EMULATOR
+            --remove-secrets ADSERVER_DB_HOST,ADSERVER_DB_USER,ADSERVER_DB_PASS
+            --update-env-vars "$runtime_env,ADSERVER_STORAGE=sqlite-firestore,ADSERVER_FIRESTORE_PROJECT=$ADSERVER_FIRESTORE_PROJECT,ADSERVER_FIRESTORE_DATABASE=$firestore_database")
+        ;;
+    *)
+        echo "Error: Unsupported ADSERVER_STORAGE" >&2
+        exit 1
+        ;;
+esac
+if [[ "${NO_TRAFFIC:-0}" == 1 ]]; then
+    args+=(--no-traffic)
+fi
+if [[ -n "${REVISION_TAG:-}" ]]; then
+    args+=(--tag "$REVISION_TAG")
+fi
 if [[ "$ALLOW_UNAUTH" == true ]]; then
     args+=(--allow-unauthenticated)
 else

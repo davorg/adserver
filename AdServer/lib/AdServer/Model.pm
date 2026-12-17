@@ -3,6 +3,11 @@ package AdServer::Model;
 use AdServer::Schema;
 use Time::Piece;
 use Time::Seconds qw(ONE_DAY);
+use AdServer::History;
+use AdServer::EventStore::Firestore;
+
+use constant REPORT_CACHE_SECONDS => 300;
+use constant CLOSED_DAY_CACHE_SECONDS => 86_400;
 
 use Moo;
 use Types::Standard 'InstanceOf';
@@ -13,6 +18,62 @@ has schema => (
 );
 
 sub _build_schema { return AdServer::Schema->get_schema; }
+
+has event_store => (is => 'lazy');
+has history => (is => 'lazy');
+has report_cache => (is => 'ro', default => sub { {} });
+
+sub _build_event_store {
+  return undef unless ($ENV{ADSERVER_STORAGE} // '') eq 'sqlite-firestore';
+  return AdServer::EventStore::Firestore->from_env;
+}
+
+sub _build_history {
+  return AdServer::History->read($ENV{ADSERVER_HISTORY_BASELINE});
+}
+
+sub _report_read {
+  my ($self, $method, @args) = @_;
+  my $data = eval { $self->event_store->$method(@args) };
+  die "report_unavailable\n" unless defined $data;
+  return $data;
+}
+
+sub _live_totals {
+  my ($self) = @_;
+  my $cache = $self->report_cache;
+  return $cache->{totals}{data} if ($cache->{totals}{expires} // 0) > time;
+  my $data = $self->_report_read('totals_by_ad');
+  $cache->{totals} = { data => $data, expires => time + REPORT_CACHE_SECONDS };
+  return $data;
+}
+
+sub _live_days {
+  my ($self, $days) = @_;
+  my $cache = $self->report_cache->{days} //= {};
+  my $now = time;
+  delete $cache->{$_} for grep { $cache->{$_}{expires} <= $now } keys %$cache;
+  my $live_from = $self->history->{live_from};
+  my $today = gmtime->ymd;
+  my @eligible = grep { $_ le $today && (!defined $live_from || $_ ge $live_from) } @$days;
+  my @missing = grep { !exists $cache->{$_} } @eligible;
+  if (@missing) {
+    my $data = $self->_report_read('daily_counts', $missing[0], $missing[-1]);
+    my $yesterday = (gmtime() - ONE_DAY)->ymd;
+    for my $day (@eligible) {
+      next if $day lt $missing[0] || $day gt $missing[-1];
+      my $ttl = $day lt $yesterday ? CLOSED_DAY_CACHE_SECONDS : REPORT_CACHE_SECONDS;
+      $cache->{$day} = { data => $data->{$day} // {}, expires => $now + $ttl };
+    }
+  }
+  my %result = map { $_ => $cache->{$_}{data} } @eligible;
+  if (keys(%$cache) > 732) {
+    my @oldest = sort { $cache->{$a}{expires} <=> $cache->{$b}{expires} } keys %$cache;
+    delete $cache->{$_} for @oldest[0 .. @oldest - 733];
+  }
+  return \%result;
+}
+
 
 sub get_client_from_code {
   my $self = shift;
@@ -75,25 +136,50 @@ sub get_clients {
 sub dashboard_stats {
   my ($self) = @_;
   my $schema = $self->schema;
-  my $impressions = $schema->resultset('Impression')->count;
-  my $clicks = $schema->resultset('Click')->count;
-  # Aggregate each event table separately to avoid multiplying counts when an
-  # ad has several impressions and several clicks.
-  my $ads = $schema->storage->dbh->selectall_arrayref(q{
-    SELECT ad.id, ad.name, client.name AS client_name,
-           campaign.name AS campaign_name,
-           CASE WHEN (COALESCE(ad.is_live, 0) = 1 AND COALESCE(campaign.is_live, 0) = 1
-             AND COALESCE(client.is_live, 0) = 1) THEN 1 ELSE 0 END AS serving,
-           COALESCE(i.total, 0) AS impressions, COALESCE(c.total, 0) AS clicks
-    FROM ad
-    LEFT JOIN campaign ON campaign.id = ad.campaign_id
-    LEFT JOIN client ON client.id = campaign.client_id
-    LEFT JOIN (SELECT ad_id, COUNT(*) AS total FROM impression GROUP BY ad_id) i
-      ON i.ad_id = ad.id
-    LEFT JOIN (SELECT ad_id, COUNT(*) AS total FROM click GROUP BY ad_id) c
-      ON c.ad_id = ad.id
-    ORDER BY client.name, campaign.name, ad.name, ad.id
-  }, { Slice => {} });
+  my ($impressions, $clicks, $ads);
+  if ($self->event_store) {
+    my $history = $self->history->{totals};
+    my $live = $self->_live_totals;
+    for my $source ($history, $live) {
+      $impressions += $_->{impressions} // 0 for values %$source;
+      $clicks += $_->{clicks} // 0 for values %$source;
+    }
+    $impressions //= 0;
+    $clicks //= 0;
+    $ads = $schema->storage->dbh->selectall_arrayref(q{
+      SELECT ad.id, ad.name, client.name AS client_name, campaign.name AS campaign_name,
+             CASE WHEN ad.is_live = 1 AND campaign.is_live = 1 AND client.is_live = 1
+                  THEN 1 ELSE 0 END AS serving
+      FROM ad LEFT JOIN campaign ON campaign.id = ad.campaign_id
+      LEFT JOIN client ON client.id = campaign.client_id
+      ORDER BY client.name, campaign.name, ad.name, ad.id
+    }, { Slice => {} });
+    for my $ad (@$ads) {
+      for my $metric (qw(impressions clicks)) {
+        $ad->{$metric} = ($history->{$ad->{id}}{$metric} // 0) + ($live->{$ad->{id}}{$metric} // 0);
+      }
+    }
+  } else {
+    $impressions = $schema->resultset('Impression')->count;
+    $clicks = $schema->resultset('Click')->count;
+    # Aggregate each event table separately to avoid multiplying counts when an
+    # ad has several impressions and several clicks.
+    $ads = $schema->storage->dbh->selectall_arrayref(q{
+      SELECT ad.id, ad.name, client.name AS client_name,
+             campaign.name AS campaign_name,
+             CASE WHEN (COALESCE(ad.is_live, 0) = 1 AND COALESCE(campaign.is_live, 0) = 1
+               AND COALESCE(client.is_live, 0) = 1) THEN 1 ELSE 0 END AS serving,
+             COALESCE(i.total, 0) AS impressions, COALESCE(c.total, 0) AS clicks
+      FROM ad
+      LEFT JOIN campaign ON campaign.id = ad.campaign_id
+      LEFT JOIN client ON client.id = campaign.client_id
+      LEFT JOIN (SELECT ad_id, COUNT(*) AS total FROM impression GROUP BY ad_id) i
+        ON i.ad_id = ad.id
+      LEFT JOIN (SELECT ad_id, COUNT(*) AS total FROM click GROUP BY ad_id) c
+        ON c.ad_id = ad.id
+      ORDER BY client.name, campaign.name, ad.name, ad.id
+    }, { Slice => {} });
+  }
   for my $ad (@$ads) {
     $ad->{ctr} = $ad->{impressions}
       ? sprintf('%.2f', 100 * $ad->{clicks} / $ad->{impressions}) : '0.00';
@@ -109,7 +195,7 @@ sub dashboard_stats {
 sub dashboard_graph {
   my ($self, %args) = @_;
   my $dbh = $self->schema->storage->dbh;
-  my $today = $dbh->selectrow_array('SELECT CURRENT_DATE');
+  my $today = $self->event_store ? gmtime->ymd : $dbh->selectrow_array('SELECT CURRENT_DATE');
   my $end = $args{to} || $today;
   my $start = $args{from} || (Time::Piece->strptime($today, '%Y-%m-%d') - 29 * ONE_DAY)->ymd;
   my @dates;
@@ -143,25 +229,42 @@ sub dashboard_graph {
   my $scope = $args{scope} || 'all';
   my ($selected) = grep { $_->{value} eq $scope } @options;
   die "Unknown ad filter\n" unless $selected;
-  my ($where, @bind) = ('');
-  if ($scope ne 'all') {
-    my ($kind, $id) = split /:/, $scope;
-    my %column = (client => 'campaign.client_id', campaign => 'ad.campaign_id', ad => 'ad.id');
-    $where = ' AND ' . $column{$kind} . ' = ?';
-    push @bind, $id;
+  my @day_keys = map { ($dates[0] + $_ * ONE_DAY)->ymd } 0 .. $days - 1;
+  my %counts;
+  if ($self->event_store) {
+    my %ad_ids = map { my ($id) = $_->{value} =~ /ad:([0-9]+)/; $id => 1 }
+        grep { ($_->{kind} // '') eq 'ad'
+            && ($_->{value} eq $scope || $_->{client} eq $scope || $_->{campaign} eq $scope) } @options;
+    my $history = $self->history->{days};
+    my $live = $self->_live_days(\@day_keys);
+    for my $day (@day_keys) {
+      for my $source ($history->{$day}, $live->{$day}) {
+        for my $bucket (keys %{ $source // {} }) {
+          next unless $scope eq 'all' || $ad_ids{$bucket};
+          $counts{$day} += $source->{$bucket}{$metric} // 0;
+        }
+      }
+    }
+  } else {
+    my ($where, @bind) = ('');
+    if ($scope ne 'all') {
+      my ($kind, $id) = split /:/, $scope;
+      my %column = (client => 'campaign.client_id', campaign => 'ad.campaign_id', ad => 'ad.id');
+      $where = ' AND ' . $column{$kind} . ' = ?';
+      push @bind, $id;
+    }
+    my $table = $metric eq 'clicks' ? 'click' : 'impression';
+    my $rows = $dbh->selectall_arrayref(
+      "SELECT DATE(event.timestamp) AS day, COUNT(*) AS total FROM $table event " .
+      'LEFT JOIN ad ON ad.id = event.ad_id LEFT JOIN campaign ON campaign.id = ad.campaign_id ' .
+      'WHERE event.timestamp >= ? AND event.timestamp < ?' . $where .
+      ' GROUP BY DATE(event.timestamp) ORDER BY day', {Slice => {}},
+      $start, ($dates[1] + ONE_DAY)->ymd, @bind);
+    %counts = map { $_->{day} => $_->{total} } @$rows;
   }
-  my $table = $metric eq 'clicks' ? 'click' : 'impression';
-  my $rows = $dbh->selectall_arrayref(
-    "SELECT DATE(event.timestamp) AS day, COUNT(*) AS total FROM $table event " .
-    'LEFT JOIN ad ON ad.id = event.ad_id LEFT JOIN campaign ON campaign.id = ad.campaign_id ' .
-    'WHERE event.timestamp >= ? AND event.timestamp < ?' . $where .
-    ' GROUP BY DATE(event.timestamp) ORDER BY day', {Slice => {}},
-    $start, ($dates[1] + ONE_DAY)->ymd, @bind);
-  my %counts = map { $_->{day} => $_->{total} } @$rows;
   my @points;
   my $total = 0;
-  for my $offset (0 .. $days - 1) {
-    my $day = ($dates[0] + $offset * ONE_DAY)->ymd;
+  for my $day (@day_keys) {
     my $count = $counts{$day} || 0;
     $total += $count;
     push @points, {day => $day, count => $count};
