@@ -5,6 +5,12 @@ Notable changes to AdServer are recorded here. Versions use Semantic Versioning
 
 ## Unreleased
 
+## 0.8.1 - 2026-12-30
+
+### Fixed
+
+- Image links in ads now have `target="_blank"`.
+
 ## 0.8.0 — 2026-12-17
 
 ### Added
