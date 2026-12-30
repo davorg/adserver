@@ -9,7 +9,7 @@ use Crypt::URandom qw(urandom);
 
 use AdServer::Model;
 
-our $VERSION = '0.8.0';
+our $VERSION = '0.8.1';
 
 my $model = AdServer::Model->new;
 my $sch = $model->schema;
