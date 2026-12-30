@@ -148,6 +148,19 @@ bin/build_container
 NO_TRAFFIC=1 bin/deploy_container
 ```
 
+Cloud Run keeps explicit revision assignments across deploys. A routine
+deploy follows the new revision when production traffic targets the latest
+revision. After verifying a staged revision, check that it is the latest
+ready revision, then promote it and restore automatic routing for later
+routine releases.
+
+```sh
+gcloud run services describe adserver --project="$PROJECT_ID" --region="$REGION" \
+  --format='yaml(status.latestReadyRevisionName,status.traffic)'
+gcloud run services update-traffic adserver --project="$PROJECT_ID" --region="$REGION" \
+  --to-latest
+```
+
 Use a distinct service and Firestore database/project for synthetic staging.
 For an isolated Cloud Run test service, set `SERVICE_NAME` explicitly and
 `ALLOW_UNAUTH=false`. Use an identity token to test its tagged or service URL.
